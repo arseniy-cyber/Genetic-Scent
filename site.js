@@ -6,7 +6,7 @@
   const local={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
   const session={get(k){try{return sessionStorage.getItem(k)}catch{return null}},set(k,v){try{sessionStorage.setItem(k,v)}catch{}}};
   // Clean routes on a real HTTP server, while preserving double-click file previews.
-  if(/^https?:$/.test(location.protocol)) qa('a[href]').forEach(a=>{const h=a.getAttribute('href');if(/^(oferta|delivery|returns|payment-security|cookies|privacy)\/index\.html(?:#.*)?$/.test(h))a.setAttribute('href',h.replace('/index.html','/'))});
+  if(/^https?:$/.test(location.protocol)) qa('a[href]').forEach(a=>{const h=a.getAttribute('href');if(/^(oferta|delivery|returns|payment-security|cookies|consent|privacy)\/index\.html(?:#.*)?$/.test(h))a.setAttribute('href',h.replace('/index.html','/'))});
   // Native details fallback without JS, animated opening AND closing when JS is available.
   qa('.animated-disclosure').forEach(d=>{
     const summary=q('summary',d), body=q('.disclosure-body,.service-answer-body',d); let animation=null, desired=d.open;
@@ -131,7 +131,7 @@
 
   // Cross-document transitions preserve real links, history and native navigation.
   const veil=q('.gs-page-veil');
-  const isPageRoute=path=>/^\/(?:index\.html|catalog\.html|about\.html|contacts\.html|favorites\.html|cart\.html|checkout\.html|delivery\.html|404\.html|(?:oferta|delivery|returns|payment-security|cookies|privacy|licenses)(?:\/index\.html|\/)?)?$/.test(path);
+  const isPageRoute=path=>/^\/(?:index\.html|catalog\.html|certificates\.html|promotions\.html|about\.html|contacts\.html|favorites\.html|cart\.html|checkout\.html|delivery\.html|404\.html|(?:oferta|delivery|returns|payment-security|cookies|consent|privacy|licenses)(?:\/index\.html|\/)?)?$/.test(path);
   // Use one cross-browser document transition; no native snapshot opt-in.
   if(veil){
     let leaving=false,navTimer=0,navAnimation=null;
@@ -146,8 +146,8 @@
       const a=e.target instanceof Element?e.target.closest('a[href]'):null;
       if(!a||a.hasAttribute('download')||a.hasAttribute('data-product')||a.target&&a.target!=='_self')return;
       let u;try{u=new URL(a.href,location.href)}catch{return;}
-      const localRoot=new URL('.',document.baseURI).pathname;
-      const route=localRoot&&u.pathname.startsWith(localRoot)?'/'+u.pathname.slice(localRoot.length):u.pathname;
+      const localRoot=u.protocol==='file:'&&location.protocol==='file:'?new URL('.',document.baseURI).pathname:null;
+      const demoRoot=new URL('.',document.baseURI).pathname; const route=u.pathname.startsWith(demoRoot)?'/'+u.pathname.slice(demoRoot.length):localRoot&&u.pathname.startsWith(localRoot)?'/'+u.pathname.slice(localRoot.length):u.pathname;
       if(u.origin!==location.origin||!(/^https?:$/.test(u.protocol)||localRoot&&u.pathname.startsWith(localRoot))||!isPageRoute(route)||u.pathname===location.pathname&&u.search===location.search)return;
       e.preventDefault();if(leaving)return;leaving=true;wheelCancel();
       const current=Number(getComputedStyle(veil).opacity)||0;navAnimation?.cancel();
@@ -158,14 +158,53 @@
   }
 
   const stack=document.createElement('div');stack.className='site-notices';document.body.append(stack);
-  const consentKey='gs-cookie-preferences-v1';let choice=local.get(consentKey);if(!['all','necessary'].includes(choice))choice=null;
-  const fontUrl='https://api.fontshare.com/v2/css?f[]=clash-grotesk@400,500&f[]=boska@400,500&display=swap';
-  function applyChoice(){let link=q('link[data-gs-fontshare]');if(choice==='all'&&!link){link=document.createElement('link');link.rel='stylesheet';link.href=fontUrl;link.dataset.gsFontshare='';document.head.append(link)}else if(choice!=='all'&&link)link.remove();document.dispatchEvent(new CustomEvent('gs:cookie-preferences',{detail:{optional:choice==='all'}}));}
+  const consentKey='gs-cookie-preferences-v2',revision='20.3';
+  function remembered(){
+    try{
+      const data=JSON.parse(local.get(consentKey));
+      if(data?.version===revision&&Number.isFinite(Date.parse(data.at))&&['all','necessary'].includes(data.choice))return data.choice;
+      if(!data&&local.get('gs-cookie-preferences-v1')==='necessary')return 'necessary';
+    }catch{}
+    return null;
+  }
+  let choice=remembered();
+  const options=document.createElement('dialog');
+  options.id='cookie-prefs';options.setAttribute('aria-labelledby','preferences-heading');
+  const decisions='<div class="notice-actions"><button type="button" class="action outline" data-consent="all">Принять все</button><button type="button" class="action outline" data-consent="necessary">Только необходимые</button></div>';
+  options.innerHTML=`<form method="dialog"><button class="round" aria-label="Закрыть">×</button></form>
+   <h2 id="preferences-heading">Настройки cookies</h2>
+   <section><strong>Необходимые cookies</strong><p>Обеспечивают корректную работу сайта и сохранение пользовательских настроек</p><small>Всегда активны</small></section>
+   <section><label><input id="allow-analytics" type="checkbox"> Аналитические cookies</label><p>Используются Яндекс.Метрикой для анализа посещаемости и улучшения работы сайта</p></section>
+   <button class="action" type="button" data-consent="save">Сохранить настройки</button>${decisions}`;
+  document.body.append(options);
+  const preference=q('#allow-analytics',options);
+  const feedback=document.createElement('div');
+  feedback.className='toast cookies-feedback';feedback.setAttribute('role','status');document.body.append(feedback);
+  let hideFeedback;
+  function saved(){feedback.textContent='Настройки cookies сохранены';feedback.classList.add('show');clearTimeout(hideFeedback);hideFeedback=setTimeout(()=>feedback.classList.remove('show'),2800)}
+  if(session.get('gs-cookie-saved')){session.set('gs-cookie-saved','');saved()}
+  function decide(e){
+   const b=e.target.closest('[data-consent]');if(!b)return;
+   choice=b.dataset.consent==='save'?(preference.checked?'all':'necessary'):b.dataset.consent;
+   local.set(consentKey,JSON.stringify({choice,version:revision,at:new Date().toISOString()}));
+   try{localStorage.removeItem('gs-cookie-preferences-v1')}catch{}
+   if(options.open)options.close();closeCookie();saved();applyChoice();
+  }
+  options.addEventListener('click',decide);
+  function applyChoice(){document.dispatchEvent(new CustomEvent('gs:cookie-preferences',{detail:{optional:choice==='all'}}));}
   function closeCookie(){q('.cookie-notice',stack)?.remove();}
-  function showCookie(){if(q('.cookie-notice',stack))return;const el=document.createElement('section');el.className='cookie-notice';el.setAttribute('aria-label','Настройки cookie');el.innerHTML='<div class="notice-copy"><strong>Использование cookie</strong><p>Корзина и избранное сохраняются в браузере. Дополнительные ресурсы можно разрешить или отключить. <a href="cookies/">Подробнее</a></p></div><div class="notice-actions"><button type="button" class="action outline" data-consent="necessary">Только необходимые</button><button type="button" class="action" data-consent="all">Принять все</button></div>';stack.append(el);if(/^https?:$/.test(location.protocol))q('a',el).href=new URL('/cookies',location.origin);qa('[data-consent]',el).forEach(b=>b.onclick=()=>{choice=b.dataset.consent;local.set(consentKey,choice);applyChoice();closeCookie();});}
+  function showCookie(){
+   if(q('.cookie-notice',stack))return;
+   const el=document.createElement('section');el.className='cookie-notice';el.setAttribute('aria-label','Настройки cookies');
+   el.innerHTML='<div class="notice-copy"><p>Мы используем cookies для работы сайта и анализа посещаемости с помощью Яндекс.Метрики. Вы можете принять все cookies или оставить только необходимые. Подробнее в <a href="cookies/index.html">политике cookies</a>.</p></div>'+decisions;
+   if(/^https?:$/.test(location.protocol))q('a',el).href='cookies/index.html';
+   stack.append(el);el.addEventListener('click',decide);
+  }
   applyChoice();if(!choice)showCookie();
-  document.addEventListener('click',e=>{const b=e.target.closest('[data-cookie-settings]');if(b){showCookie();q('.cookie-notice button',stack)?.focus({preventScroll:true});}const c=e.target.closest('[data-copy-requisites]');if(c){const text='ИП Колбя Станислав Константинович\nИНН 622505139913\nОГРНИП 326620000009401\nТелефон +7 (920) 991-67-98\nг. Рязань, ул. Полина, д. 3\ngenetic.scent@yandex.ru';(async()=>{try{await navigator.clipboard.writeText(text);toast('Реквизиты скопированы')}catch{const t=document.createElement('textarea');t.value=text;t.style.position='fixed';t.style.opacity='0';document.body.append(t);t.select();try{if(!document.execCommand('copy'))throw Error();toast('Реквизиты скопированы')}catch{toast('Не удалось скопировать. Выделите текст реквизитов.')}finally{t.remove();c.focus();}}})();}});
-  window.addEventListener('storage',e=>{if(e.key!==consentKey)return;choice=local.get(consentKey);if(!['all','necessary'].includes(choice))choice=null;applyChoice();if(choice)closeCookie();else showCookie();});
+  document.addEventListener('click',e=>{const b=e.target.closest('[data-cookie-settings]');if(b){preference.checked=choice==='all';options.showModal();}const c=e.target.closest('[data-copy-requisites]');if(c){const text='ИП Колбя Станислав Константинович\nИНН 622505139913\nОГРНИП 326620000009401\nТелефон +7 (920) 991-67-98\nг. Рязань, ул. Полина, д. 3\ngenetic.scent@yandex.ru';(async()=>{try{await navigator.clipboard.writeText(text);toast('Реквизиты скопированы')}catch{const t=document.createElement('textarea');t.value=text;t.style.position='fixed';t.style.opacity='0';document.body.append(t);t.select();try{if(!document.execCommand('copy'))throw Error();toast('Реквизиты скопированы')}catch{toast('Не удалось скопировать. Выделите текст реквизитов.')}finally{t.remove();c.focus();}}})();}});
+  function refreshConsent(){const value=remembered();if(value===choice)return;choice=value;preference.checked=choice==='all';applyChoice();if(choice)closeCookie();else showCookie()}
+  window.addEventListener('storage',e=>{if(e.key===consentKey||e.key===null)refreshConsent()});
+  window.addEventListener('pageshow',e=>{if(e.persisted)refreshConsent()});
   // Network hint: no VPN detection, IP lookup, tracking or external probes.
   let warned=session.get('gs-network-hint-v1')==='1',failures=0;
   function showNetworkHint(){if(warned)return;warned=true;session.set('gs-network-hint-v1','1');const el=document.createElement('aside');el.className='network-notice';el.setAttribute('role','status');el.innerHTML='<div><strong>Сайт загружается медленнее обычного</strong><p>Если включён VPN, попробуйте его отключить. Также проверьте соединение и обновите страницу.</p></div><button type="button" aria-label="Закрыть уведомление"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>';stack.prepend(el);q('button',el).onclick=()=>el.remove();}
